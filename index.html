@@ -20,7 +20,7 @@ function loadState(){try{let s=JSON.parse(localStorage.getItem('az104-progress-v
 function save(){try{localStorage.setItem('az104-progress-v1',JSON.stringify(state));}catch{toast('Progress storage unavailable. Export progress to retain it.');}}
 let timer;function toast(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,3200);}
 function validate(b){if(!b||!Array.isArray(b.questions)||!b.questions.length||b.questions.length>10000)throw Error('Invalid question bank');const seen=new Set();for(const q of b.questions){if(!Number.isInteger(q.id)||seen.has(q.id)||!Array.isArray(q.prompt)||!Array.isArray(q.answer)||!Array.isArray(q.case)||!Array.isArray(q.options)||!q.review||!Object.hasOwn(labels,q.review.status))throw Error('Invalid question '+q.id);seen.add(q.id);}return b;}
-function mount(b){bank=validate(b);$('lockBtn').hidden=false;qs=bank.questions.sort((a,b)=>a.id-b.id);$('empty').hidden=true;$('app').hidden=false;$('notice').textContent='Source: '+bank.sourcePages+' PDF pages. Review snapshot: '+(bank.reviewDate||'not recorded')+'. Unverified questions show original source answers, not confirmed current answers. Scroll down to the next question. Green/red grading is restricted to reviewed answer keys. Visual answers may require manual grading.';$('type').replaceChildren(new Option('All types','all'));[...new Set(qs.map(q=>q.type))].sort().forEach(t=>$('type').add(new Option(t,t)));$('jump').max=qs.at(-1).id;current=qs.some(q=>q.id===state.last)?state.last:qs[0].id;applyFilters();}
+function mount(b){cardStates.clear();bank=validate(b);repairOptions(bank);$('lockBtn').hidden=false;qs=bank.questions.sort((a,b)=>a.id-b.id);$('empty').hidden=true;$('app').hidden=false;$('notice').textContent='Source: '+bank.sourcePages+' PDF pages. Review snapshot: '+(bank.reviewDate||'not recorded')+'. Start with reviewed questions. Scroll down to continue. Unverified and legacy answers are not graded. Use Microsoft Learn references to understand the concepts. Visual answers may require manual review.';$('type').replaceChildren(new Option('All types','all'));[...new Set(qs.map(q=>q.type))].sort().forEach(t=>$('type').add(new Option(t,t)));$('jump').max=qs.at(-1).id;current=qs.some(q=>q.id===state.last)?state.last:qs[0].id;applyFilters();}
 function stats(){const reviewed=qs.filter(q=>q.review.status!=='pending').length;const n=qs.filter(q=>state.done[q.id]).length;$('total').textContent=qs.length;$('reviewed').textContent=reviewed;$('pending').textContent=qs.length-reviewed;$('studied').textContent=n;$('bar').style.width=(n/qs.length*100)+'%';}
 function match(q,s){return s==='reliable'&&['checked','updated'].includes(q.review.status)&&!!q.review.key||s==='all'||s==='reviewed'&&q.review.status!=='pending'||s==='flags'&&q.flags?.length||s==='marked'&&state.marked[q.id]||s==='unstudied'&&!state.done[q.id]||s==='wrong'&&state.wrong[q.id]||q.review.status===s;}
 function applyFilters(){if(!bank)return;const t=$('search').value.toLowerCase().trim(),s=$('status').value,k=$('type').value;filtered=qs.filter(q=>match(q,s)&&(k==='all'||q.type===k)&&(!t||String(q.id)===t||(q.searchText||'').toLowerCase().includes(t)));if(filtered.length&&!filtered.some(q=>q.id===current)){current=filtered[0].id;revealed=false;selected=new Set();}draw();}
@@ -39,7 +39,7 @@ const canGrade=interactive&&answerKeys.length>0&&answerKeys.every(k=>q.options.s
 const verified=['checked','updated'].includes(q.review.status)&&!!q.review.key;
 const correct=canGrade&&selected.size===answerKeys.length&&answerKeys.every(k=>selected.has(k));
 const submit=()=>{revealed=true;local.revealed=true;if(canGrade&&selected.size&&verified){state.wrong[q.id]=!([...selected].length===answerKeys.length&&answerKeys.every(k=>selected.has(k)));state.done[q.id]=true;save();stats();}renderQuestion(q,root);};
-blocks(root,q.prompt,interactive);
+blocks(root,interactive&&q.studyPrompt?q.studyPrompt:q.prompt,interactive&&!q.studyPrompt);
 if(q.case.length){const d=el('details');d.open=!revealed;d.append(el('summary','','Case study context (read before answering)'));blocks(d,q.case);root.append(d);}
 if(interactive){if(!verified)root.append(el('p','warning',canGrade?'Unverified PDF key — colors indicate a match with the source only, not a confirmed correct answer.':'Not independently confirmed or legacy — no automatic correctness grading.'));
 if(multi&&!revealed)root.append(el('p','meta','Select '+answerKeys.length+' options, then check your answer.'));
@@ -50,10 +50,61 @@ a.append(el('h2','','Answer & explanation'));const rb=el('div','reviewbox');rb.a
 const d=el('details');d.open=q.review.status==='pending'||!q.review.key;d.append(el('summary','','Original PDF answer and explanation'+(q.sourceKey?' • '+q.sourceKey:'')));blocks(d,q.answer);links(d,q.sourceLinks,'Source-provided reference');a.append(d);const r=el('div','row');r.append(btn('Try again',()=>{local.revealed=false;local.selected=new Set();renderQuestion(q,root);}),btn('Needs practice',()=>{state.wrong[q.id]=true;save();toast('Added to Needs practice');}),btn('Understood',()=>{delete state.wrong[q.id];state.done[q.id]=true;save();stats();renderQuestion(q,root);toast('Marked studied');}));a.append(r);root.append(a);}
 const note=el('details');note.append(el('summary','','My revision notes'));const ta=el('textarea','field');ta.placeholder='Write a memory trick or reminder…';ta.value=state.notes[q.id]||'';ta.oninput=()=>{state.notes[q.id]=ta.value;save();};note.append(ta);root.append(note);}
 function download(obj,name){const u=URL.createObjectURL(new Blob([JSON.stringify(obj)],{type:'application/json'}));const a=el('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);}
-$('importBtn').onclick=$('startImport').onclick=()=>$('file').click();$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const b=validate(JSON.parse(await f.text()));mount(b);toast('Backup loaded for this session.');}catch(err){toast('Import failed: '+err.message);}e.target.value='';};
+$('importBtn').onclick=$('startImport').onclick=()=>$('file').click();$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const b=validate(JSON.parse(await f.text()));mount(b);toast('Backup loaded; unlock the hosted bank for the latest review.');}catch(err){toast('Import failed: '+err.message);}e.target.value='';};
 $('exportBtn').onclick=()=>download({version:1,progress:state},'az104-progress.json');$('importProgressBtn').onclick=()=>$('progressFile').click();$('progressFile').onchange=async e=>{try{const f=e.target.files[0];if(!f)return;const d=JSON.parse(await f.text());if(!d.progress||d.version!==1)throw Error('Invalid progress file');for(const k of ['done','marked','wrong','notes'])if(d.progress[k]&&typeof d.progress[k]==='object'&&!Array.isArray(d.progress[k]))state[k]={...state[k],...d.progress[k]};save();if(bank)draw();toast('Progress merged.');}catch(err){toast(err.message);}e.target.value='';};
 $('theme').onclick=()=>{document.body.classList.toggle('dark');try{localStorage.setItem('az104-dark',document.body.classList.contains('dark')?'1':'0');}catch{}$('theme').textContent=document.body.classList.contains('dark')?'Light mode':'Dark mode';};$('search').oninput=applyFilters;$('status').onchange=$('type').onchange=applyFilters;$('mode').onchange=()=>{state.mode=$('mode').value;cardStates.clear();save();draw();};$('go').onclick=()=>{const id=Number($('jump').value);if(!qs.some(q=>q.id===id)){toast('Question not found');return;}$('search').value='';$('status').value='all';$('type').value='all';current=id;applyFilters();go(id);};$('jump').onkeydown=e=>{if(e.key==='Enter')$('go').click();};$('random').onclick=()=>{if(filtered.length)go(filtered[Math.floor(Math.random()*filtered.length)].id);};$('resetFilter').onclick=()=>{$('search').value='';$('status').value='all';$('type').value='all';applyFilters();};$('closeZoom').onclick=()=>$('zoom').close();
 const hostedBank = {"salt":"ead2uO8qMuDKBsVdzhsNOQ==","iv":"ntVPWHaW3ak0xGVh","iterations":600000,"parts":[{"file":"bank-part-1.bin","bytes":12000000},{"file":"bank-part-2.bin","bytes":11608260}],"version":"5be6db0534b9eece"};
+function repairOptions(data){
+ for(const q of data.questions){
+  if(q.prompt.some(x=>x.image)||q.case.some(x=>x.image))continue;
+  const start=q.prompt.findIndex(x=>typeof x.text==='string'&&/^\s*A\.\s*\S/.test(x.text));
+  if(start<0)continue;
+  const opts=[];let ok=true;
+  for(const item of q.prompt.slice(start)){
+   if(typeof item.text!=='string'){ok=false;break;}
+   for(const line of item.text.split('\n')){
+    const m=line.match(/^\s*([A-H])\.\s*(.+)$/);
+    if(m){if(m[1]!==String.fromCharCode(65+opts.length)){ok=false;break;}opts.push({key:m[1],text:m[2].trim()});}
+    else if(opts.length)opts.at(-1).text+=' '+line.trim();
+    else{ok=false;break;}
+   }
+   if(!ok)break;
+  }
+  if(!ok||opts.length<2)continue;
+  const keys=(q.review.key||q.sourceKey||'').split(',').filter(Boolean);
+  if(!keys.length||!keys.every(k=>opts.some(o=>o.key===k)))continue;
+  if(!q.options.length){q.options=opts;q.type=opts.length===2&&opts.every(o=>/^(yes|no)\.?$/i.test(o.text))?'Yes / No':'Multiple choice';}
+  if(q.options.length===opts.length&&q.options.every((o,i)=>o.key===opts[i].key))q.studyPrompt=q.prompt.slice(0,start);
+ }
+}
+async function applyReviewPatch(data,key){
+ validate(data);
+ const response=await fetch(new URL('review-v3.json',location.href),{cache:'no-store',credentials:'same-origin'});
+ if(!response.ok)throw Error('Latest review update could not be downloaded. Please reload.');
+ const envelope=await response.json();
+ if(envelope.format!==1||envelope.bankVersion!==hostedBank.version)throw Error('Review version mismatch.');
+ const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:decode64(envelope.iv)},key,decode64(envelope.ciphertext));
+ const patch=JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+ if(patch.format!==1||patch.sourceSha256!=='a759b80202096e2f8a163f59926845efc54f9116ce672d2bb6feaaeb91141659'||!Array.isArray(patch.groups)||data.questions.length!==608)throw Error('Invalid review update.');
+ const byId=new Map(data.questions.map(q=>[q.id,q])),updates=new Map();
+ for(const g of patch.groups){
+  if(!Array.isArray(g.ids)||!Object.hasOwn(labels,g.status)||g.status==='pending'||typeof g.note!=='string'||!g.note||!Array.isArray(g.sources)||!g.sources.length)throw Error('Invalid review group.');
+  const graded=['checked','updated'].includes(g.status);
+  if(graded&&(!Array.isArray(g.keys)||g.keys.length!==g.ids.length))throw Error('Invalid review keys.');
+  g.ids.forEach((id,i)=>{
+   const q=byId.get(id);
+   if(!q||q.review.status!=='pending'||updates.has(id))throw Error('Review update ID mismatch.');
+   const k=graded?g.keys[i]:'';
+   if(graded&&(typeof k!=='string'||!/^[A-H](,[A-H])*$/.test(k)))throw Error('Invalid reviewed answer.');
+   updates.set(id,{...q.review,status:g.status,key:k,note:g.note,sources:g.sources,date:patch.date});
+  });
+ }
+ if(updates.size!==111)throw Error('Incomplete review update.');
+ for(const [id,review] of updates)byId.get(id).review=review;
+ data.reviewDate=patch.date;
+ repairOptions(data);
+}
+
 let encryptedCache = null;
 const decode64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 async function fetchEncryptedBank(){
@@ -85,6 +136,8 @@ $('unlockForm').onsubmit=async e=>{
     status.textContent='Preparing questions…';
     const stream=new Blob([decrypted]).stream().pipeThrough(new DecompressionStream('gzip'));
     const data=JSON.parse(await new Response(stream).text());
+    status.textContent='Loading the latest verified explanations…';
+    await applyReviewPatch(data,key);
     mount(data);status.textContent='';input.value='';toast('608 questions unlocked.');
   }catch(err){status.textContent=err.message;input.focus();}
   finally{password='';button.disabled=false;input.disabled=false;$('importBtn').disabled=false;$('startImport').disabled=false;}
